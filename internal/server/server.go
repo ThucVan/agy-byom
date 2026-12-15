@@ -30,7 +30,10 @@ type Server struct {
 	cloudCode  *cloudCodeClient
 	siwc       *auth.SIWCManager
 	kiroSignIn *auth.KiroSignIn
-	kiroUsage  struct {
+	// anthropicOAuth is agy-byom's own Claude Pro/Max sign-in, whose token is
+	// read at request time rather than kept in the vault.
+	anthropicOAuth *auth.AnthropicOAuthManager
+	kiroUsage      struct {
 		sync.Mutex
 		at   time.Time
 		acct auth.KiroAccount
@@ -125,6 +128,7 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 	auth.SetKiroTransport(s.httpClient.Transport)
 	auth.SetKiroAccountPath(filepath.Join(filepath.Dir(store.Path()), "kiro", "kiro-auth-token.json"))
 	s.kiroSignIn = auth.NewKiroSignIn()
+	s.anthropicOAuth = auth.NewAnthropicOAuthManager(filepath.Join(filepath.Dir(store.Path()), "anthropic-oauth.json"), s.httpClient)
 
 	s.registerRoutes()
 	if updateCheckAutoStartEnabled() {
@@ -202,6 +206,12 @@ func (s *Server) CheckForUpdate(ctx context.Context) version.UpdateInfo {
 
 func (s *Server) SIWC() *auth.SIWCManager {
 	return s.siwc
+}
+
+// AnthropicOAuth is agy-byom's Claude subscription sign-in, shared by the admin
+// API, the proxy and the CLI.
+func (s *Server) AnthropicOAuth() *auth.AnthropicOAuthManager {
+	return s.anthropicOAuth
 }
 
 func (s *Server) Handler() http.Handler {
@@ -288,6 +298,12 @@ func (s *Server) registerRoutes() {
 		}
 	}))
 	s.mux.HandleFunc("/api/v1/kiro/signout", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleKiroSignOut)))
+	s.mux.HandleFunc("/api/v1/anthropic/signin", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleAnthropicSignInStart)))
+	s.mux.HandleFunc("/api/v1/anthropic/signin/status", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleAnthropicSignInStatus)))
+	s.mux.HandleFunc("/api/v1/anthropic/signin/code", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleAnthropicSignInCode)))
+	s.mux.HandleFunc("/api/v1/anthropic/signin/cancel", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleAnthropicSignInCancel)))
+	s.mux.HandleFunc("/api/v1/anthropic/signout", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleAnthropicSignOut)))
+	s.mux.HandleFunc("/api/v1/anthropic/models", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleAnthropicModels)))
 	s.mux.HandleFunc("/api/v1/antigravity/sync", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleAntigravitySync)))
 	s.mux.HandleFunc("/api/v1/events", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleLiveEvents)))
 	s.mux.HandleFunc("/api/v1/metrics/reset", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleResetMetrics)))

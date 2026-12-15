@@ -520,6 +520,16 @@ type providerActionReq struct {
 	CustomHeaders map[string]string `json:"customHeaders"`
 }
 
+// savedOnlyAuthExempt reports whether an auth type may be probed without a
+// saved provider yet, because its base URL is implied by the sign-in.
+func savedOnlyAuthExempt(authType string) bool {
+	switch authType {
+	case "chatgpt-oauth", auth.AnthropicOAuthAuthType:
+		return true
+	}
+	return false
+}
+
 func resolveActionProvider(cfg config.Config, req providerActionReq) (config.ProviderConfig, string, error) {
 	var saved *config.ProviderConfig
 	for i := range cfg.Providers {
@@ -530,7 +540,7 @@ func resolveActionProvider(cfg config.Config, req providerActionReq) (config.Pro
 	}
 
 	// Saved-only lookup (e.g. CLI `doctor` or Overview probe button)
-	if strings.TrimSpace(req.BaseURL) == "" && strings.TrimSpace(req.AuthType) != "chatgpt-oauth" {
+	if strings.TrimSpace(req.BaseURL) == "" && !savedOnlyAuthExempt(strings.TrimSpace(req.AuthType)) {
 		if saved == nil {
 			return config.ProviderConfig{}, "", errors.New("provider not found")
 		}
@@ -570,6 +580,12 @@ func resolveActionProvider(cfg config.Config, req providerActionReq) (config.Pro
 		api = "openai-responses"
 		if baseURL == "" {
 			baseURL = auth.DefaultSIWCResourceURL
+		}
+	}
+	if authType == auth.AnthropicOAuthAuthType {
+		api = "anthropic-messages"
+		if baseURL == "" {
+			baseURL = "https://api.anthropic.com"
 		}
 	}
 	if api == "kiro" && baseURL == "" {
@@ -693,6 +709,36 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 			resp["warning"] = a.SaveError
 		}
 		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	if prov.AuthType == auth.AnthropicOAuthAuthType {
+		if !s.anthropicOAuth.SignedIn() {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "Anthropic isn't signed in; sign in first"})
+			return
+		}
+		models, endpoint, ferr := s.anthropicOAuth.FetchModels(ctx, prov.BaseURL)
+		if ferr != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": ferr.Error()})
+			return
+		}
+		out := make([]map[string]any, 0, len(models))
+		for _, m := range models {
+			entry := map[string]any{
+				"id": m.ID, "name": m.Name, "inputs": m.Inputs, "reasoning": m.Reasoning,
+				"contextWindow": m.ContextWindow, "maxTokens": m.MaxTokens,
+			}
+			if len(m.Efforts) > 0 {
+				entry["reasoningEfforts"] = m.Efforts
+			}
+			if m.DefaultEffort != "" {
+				entry["defaultEffort"] = m.DefaultEffort
+			}
+			out = append(out, entry)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "endpoint": endpoint, "models": out,
+		})
 		return
 	}
 
@@ -1102,6 +1148,17 @@ func parseDiscoveredModel(raw any, kind string, isGoogleAI bool) (discoveredMode
 // returns ChatGPT token metadata (nil for non-ChatGPT providers) so callers
 // can route Codex-backend accounts to the right endpoint and headers.
 func (s *Server) hydrateActionAuth(ctx context.Context, prov *config.ProviderConfig) (*auth.TokenInfo, error) {
+	if prov.AuthType == auth.AnthropicOAuthAuthType {
+		// Keep the auth type so redaction and OAuth headers still apply; the
+		// token only fills the credentials field the probes read.
+		tok, err := s.anthropicOAuth.AccessToken(ctx)
+		if err != nil {
+			return nil, err
+		}
+		prov.APIKey = config.NewSecret(tok)
+		return nil, nil
+	}
+
 	if prov.AuthType == "chatgpt-oauth" {
 		ti, err := s.siwc.TokenForAccount(ctx, prov.AccountID)
 		if err != nil {
@@ -1143,6 +1200,9 @@ func (s *Server) doProviderProbe(
 		auth.ApplyCodexHeaders(httpReq, ti.ChatGPTAccountID, derivePromptCacheKey(prov.ID, fmt.Sprint(payload["model"]), ""))
 	}
 	applyProviderAuth(httpReq, prov)
+	if prov.AuthType == auth.AnthropicOAuthAuthType || (prov.API == "anthropic-messages" && auth.IsAnthropicOAuthToken(prov.APIKey.Expose())) {
+		auth.ApplyAnthropicOAuthHeaders(httpReq, prov.APIKey.Expose())
+	}
 	applyOpenCodeGoHeaders(httpReq, openCodeGoSession(httpReq.URL, prov.ID, ""))
 
 	start := time.Now()
@@ -1281,6 +1341,11 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 				"role":    "user",
 				"content": "Reply with exactly: OK",
 			}},
+		}
+		if provCopy.AuthType == auth.AnthropicOAuthAuthType {
+			// Subscription tokens are only accepted alongside Claude Code's
+			// own system prompt.
+			testPayload["system"] = []map[string]any{{"type": "text", "text": auth.AnthropicClaudeCodeSystemPrefix}}
 		}
 	}
 
@@ -1505,6 +1570,9 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 		}
 		raw, _ := json.Marshal(aReq)
 		_ = json.Unmarshal(raw, &payloadMap)
+		if provCopy.AuthType == auth.AnthropicOAuthAuthType {
+			payloadMap["system"] = []map[string]any{{"type": "text", "text": auth.AnthropicClaudeCodeSystemPrefix}}
+		}
 	}
 
 	statusCode, latencyMs, respBody, err := s.doProviderProbe(ctx, provCopy, endpoint, payloadMap, ti)

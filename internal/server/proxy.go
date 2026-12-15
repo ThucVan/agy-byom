@@ -512,6 +512,16 @@ func (s *Server) executeAnthropicTarget(
 		*actualEffort = anthropicWireEffort(aReq)
 	}
 
+	// A Claude subscription token only answers to Claude Code's own traffic, so
+	// carry its identity on every request that uses one.
+	oauthToken, err := s.anthropicOAuthToken(ctx, target.Provider)
+	if err != nil {
+		return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, err
+	}
+	if oauthToken != "" {
+		aReq.System = append([]protocol.AnthropicTextBlock{{Type: "text", Text: auth.AnthropicClaudeCodeSystemPrefix}}, aReq.System...)
+	}
+
 	payload, err := json.Marshal(aReq)
 	if err != nil {
 		return http.StatusInternalServerError, 0, protocol.UsageSnapshot{}, err
@@ -539,6 +549,9 @@ func (s *Server) executeAnthropicTarget(
 			httpReq.Header.Set("Accept", "text/event-stream")
 		}
 		applyProviderAuth(httpReq, target.Provider)
+		if oauthToken != "" {
+			auth.ApplyAnthropicOAuthHeaders(httpReq, oauthToken)
+		}
 
 		resp, reqErr = s.httpClient.Do(httpReq)
 		if reqErr == nil && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
@@ -1356,6 +1369,20 @@ func applyProviderAuth(req *http.Request, p config.ProviderConfig) {
 			req.Header.Set("x-api-key", key)
 		}
 	}
+}
+
+// anthropicOAuthToken returns the subscription access token a provider needs,
+// or "" when the provider is not using a Claude subscription. A token pasted
+// straight into the API-key field is honoured too, so a hand-written provider
+// keeps working.
+func (s *Server) anthropicOAuthToken(ctx context.Context, p config.ProviderConfig) (string, error) {
+	if p.AuthType == auth.AnthropicOAuthAuthType {
+		return s.anthropicOAuth.AccessToken(ctx)
+	}
+	if key := p.APIKey.Expose(); auth.IsAnthropicOAuthToken(key) {
+		return key, nil
+	}
+	return "", nil
 }
 
 func redactProviderSecrets(input string, p config.ProviderConfig) string {

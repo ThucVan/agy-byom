@@ -1596,6 +1596,7 @@
             <option value="zai">Z.ai / GLM</option>
             <option value="kimi">Moonshot / Kimi</option>
             <option value="kiro">Kiro subscription (kiro-cli / Kiro IDE)</option>
+            <option value="anthropic-oauth">Anthropic (Claude Pro/Max subscription)</option>
             <option value="ollama">Ollama (Local :11434)</option>
             <option value="lmstudio">LM Studio (Local :1234)</option>
           </select>
@@ -1665,6 +1666,31 @@
           <button type="button" class="btn btn-sm btn-danger" id="btn-kiro-cancel" data-i18n="common.cancel">Cancel</button>
         </div>
         <div id="kiro-status" class="mut">Checking Kiro sign-in…</div>
+      </div>
+
+      <div class="card">
+        <div class="ch">
+          <span class="ch-title"><span data-i18n="account.anthropic_title">Anthropic Sign-in</span> <span class="badge b-gray" id="anthropic-signin-badge">checking…</span></span>
+        </div>
+        <div class="mut" style="margin-bottom:8px;" data-i18n="account.anthropic_desc">Sign in with your Claude Pro/Max subscription. The tokens stay on this machine and refresh on their own; no API key is needed.</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+          <button type="button" class="btn btn-sm" id="btn-anthropic-signin" data-i18n="account.anthropic_signin">+ Sign in to Claude</button>
+          <button type="button" class="btn btn-sm" id="btn-anthropic-copy-signin" data-i18n="account.anthropic_copy_signin">Sign in with a code</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-anthropic-models" data-i18n="account.anthropic_add_models">Add Claude models</button>
+          <button type="button" class="btn btn-sm btn-danger hidden" id="btn-anthropic-signout" data-i18n="account.sign_out">Sign out</button>
+        </div>
+        <div id="anthropic-signin-url" class="signin-bar hidden">
+          <span data-i18n="account.waiting_signin">Waiting for browser sign-in…</span>
+          <a id="anthropic-signin-link" href="#" target="_blank" rel="noopener" data-i18n="account.anthropic_open_page">Open sign-in page</a>
+          <button type="button" class="btn btn-sm" id="btn-anthropic-open" data-i18n="common.open">Open</button>
+          <button type="button" class="btn btn-sm" id="btn-anthropic-copy-url" data-i18n="common.copy_url">Copy URL</button>
+          <button type="button" class="btn btn-sm btn-danger" id="btn-anthropic-cancel" data-i18n="common.cancel">Cancel</button>
+        </div>
+        <div id="anthropic-code-row" class="signin-bar hidden">
+          <input type="text" id="anthropic-code-input" autocomplete="off" style="flex:1;min-width:200px;" placeholder="Paste the code or redirect URL" data-i18n-placeholder="account.anthropic_code_placeholder" />
+          <button type="button" class="btn btn-sm" id="btn-anthropic-submit-code" data-i18n="account.anthropic_code_submit">Submit code</button>
+        </div>
+        <div id="anthropic-status" class="mut">Checking Claude sign-in…</div>
       </div>
 
       <div id="providers-list"></div>
@@ -1951,6 +1977,9 @@ const state = {
   chatgptUsageFetchedAt: 0,
   kiroStatus: null,      // last /api/kiro/signin/status
   kiroStatusError: '',
+  anthropicStatus: null, // last /api/anthropic/signin/status
+  anthropicAccount: null,// { signedIn, expiresAt, expiring }
+  anthropicStatusError: '',
   kiroUsage: null,       // { email, plan, method, creditsUsed, creditsLimit, unit, resetsAt }
   kiroUsageLoading: false,
   kiroUsageError: '',
@@ -2027,6 +2056,7 @@ function setLang(lang) {
   syncTheme();
   renderHeaderAndAlerts();
   renderKiroAccount();
+  renderAnthropicAccount();
   renderChatGPTAccounts();
   renderModelCatalog();
   renderProviders();
@@ -2309,6 +2339,7 @@ async function loadAll(preserveDraft = false) {
     }
     renderAll(preserveDraft || hasDraft || !writeStillCurrent);
     refreshKiroStatus();
+    refreshAnthropicStatus();
   } catch (err) {
     if (startedLoadSeq <= state.lastLoadSettledSeq) return;
     state.lastLoadSettledSeq = startedLoadSeq;
@@ -2513,10 +2544,35 @@ async function applyUpdate() {
   }
 }
 
+// The sidecar webview can block the async Clipboard API, so fall back to the
+// legacy selection-based copy before giving up.
+async function copyText(text) {
+  const value = String(text ?? '');
+  if (!value) throw new Error('nothing to copy');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try { await navigator.clipboard.writeText(value); return; } catch { /* fall back to execCommand */ }
+  }
+  const area = document.createElement('textarea');
+  area.value = value;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.top = '-1000px';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  try {
+    area.focus();
+    area.select();
+    area.setSelectionRange(0, value.length);
+    if (!document.execCommand || !document.execCommand('copy')) throw new Error('execCommand copy rejected');
+  } finally {
+    area.remove();
+  }
+}
+
 async function copyUpdateCommand() {
   const cmd = updateCommand();
   try {
-    await navigator.clipboard.writeText(cmd);
+    await copyText(cmd);
     toast(t('update.toast_cmd_copied'));
   } catch {
     toast(t('update.toast_copy_failed'), 'err');
@@ -2786,6 +2842,7 @@ function providerHost(url) {
 
 function providerKindLabel(p) {
   if (p.api === 'kiro') return t('provider.kind_kiro');
+  if (p.auth === 'anthropic-oauth') return t('provider.kind_anthropic_oauth');
   if (p.auth === 'chatgpt-oauth') {
     const accounts = state.overview?.chatgptAccounts || [];
     if (p.accountId) {
@@ -3736,7 +3793,7 @@ function renderProviders() {
           '<div class="grid-2">' +
             '<div class="field"><label>' + esc(t('provider.display_name')) + '</label><input type="text" class="p-name" value="' + esc(p.name) + '" /></div>' +
             '<div class="field"><label>' + esc(t('provider.base_url')) + '</label><input type="text" class="p-url" value="' + esc(p.baseUrl) + '" /></div>' +
-            '<div class="field span-2"><label>' + esc(t('provider.api_key_label')) + '</label><input type="password" class="p-key" value="' + esc(p.apiKey || '') + '" placeholder="' + esc(isOAuth ? t('provider.api_key_chatgpt') : (p.api === 'kiro' ? t('provider.api_key_kiro') : t('provider.api_key_placeholder'))) + '" autocomplete="off" /></div>' +
+            '<div class="field span-2"><label>' + esc(t('provider.api_key_label')) + '</label><input type="password" class="p-key" value="' + esc(p.apiKey || '') + '" placeholder="' + esc(isOAuth ? t('provider.api_key_chatgpt') : (p.auth === 'anthropic-oauth' ? t('provider.api_key_anthropic_oauth') : (p.api === 'kiro' ? t('provider.api_key_kiro') : t('provider.api_key_placeholder')))) + '" autocomplete="off" /></div>' +
             (!isOAuth && (String(p.baseUrl || '').includes('{accountId}') || Boolean(p.accountId) || String(p.id || '').startsWith('workers-ai') || Boolean(state.presets?.[p.id]?.requiresAccountId))
               ? '<div class="field span-2"><label>' + esc(t('provider.account_id_label', { token: '__ACCT_TOKEN__' })).replace('__ACCT_TOKEN__', '<code>{accountId}</code>') + '</label><input type="text" class="p-account-id" value="' + esc(p.accountId || '') + '" placeholder="' + esc(t('provider.account_id_placeholder')) + '" /></div>' : '') +
           '</div>' +
@@ -3759,6 +3816,7 @@ function renderProviders() {
                     '<option value="bearer" ' + (p.auth === 'bearer' ? 'selected' : '') + '>' + esc(t('provider.auth_bearer')) + '</option>' +
                     '<option value="none" ' + (p.auth === 'none' ? 'selected' : '') + '>' + esc(t('provider.auth_none')) + '</option>' +
                     '<option value="chatgpt-oauth" ' + (p.auth === 'chatgpt-oauth' ? 'selected' : '') + '>' + esc(t('provider.auth_chatgpt')) + '</option>' +
+                    '<option value="anthropic-oauth" ' + (p.auth === 'anthropic-oauth' ? 'selected' : '') + '>' + esc(t('provider.auth_anthropic_oauth')) + '</option>' +
                   '</select>' +
                 '</div>' +
                 accountField +
@@ -4771,7 +4829,7 @@ async function exportConfigToTransfer() {
 
 async function copyTransferData() {
   try {
-    await navigator.clipboard.writeText($('#transfer-data').value);
+    await copyText($('#transfer-data').value);
     toast(t('transfer.copied_toast'));
   } catch {
     toast(t('transfer.copy_failed'), 'err');
@@ -5246,6 +5304,7 @@ function addProviderPreset(kind) {
     zai: { id: 'zai-' + n, name: 'Z.ai / GLM ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.z.ai/api/paas/v4', model: 'glm-5.3' },
     kimi: { id: 'kimi-' + n, name: 'Moonshot / Kimi ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.moonshot.ai/v1', model: 'kimi-k2.5' },
     kiro: { id: kiroId, name: kiroName, api: 'kiro', auth: 'none', baseUrl: 'https://kiro.dev', model: 'auto', maxTokens: 64000 },
+    'anthropic-oauth': { id: 'anthropic-sub-' + n, name: 'Anthropic (Claude Pro/Max) ' + n, api: 'anthropic-messages', auth: 'anthropic-oauth', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5', maxTokens: 64000 },
     ollama: { id: 'ollama-' + n, name: 'Ollama (Local) ' + n, api: 'openai-compatible', auth: 'none', baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama3.3' },
     lmstudio: { id: 'lmstudio-' + n, name: 'LM Studio (Local) ' + n, api: 'openai-compatible', auth: 'none', baseUrl: 'http://127.0.0.1:1234/v1', model: 'local-model' },
   };
@@ -5280,6 +5339,60 @@ function addProviderPreset(kind) {
   markDirty(true);
   renderProviders();
   rerenderRoutingFormPreservingDrafts();
+}
+
+function renderAnthropicAccount() {
+  if (typeof document === 'undefined') return;
+  const badge = $('#anthropic-signin-badge');
+  const out = $('#btn-anthropic-signout');
+  const host = $('#anthropic-status');
+  const codeRow = $('#anthropic-code-row');
+  const st = state.anthropicStatus;
+  const acct = state.anthropicAccount;
+
+  if (state.anthropicStatusError) {
+    if (badge) badge.textContent = t('account.anthropic_unavailable');
+    if (out) out.classList?.add('hidden');
+    if (codeRow) codeRow.classList?.add('hidden');
+    if (host) host.textContent = t('account.anthropic_status_error', { error: state.anthropicStatusError });
+    return;
+  }
+  if (!st) {
+    if (badge) badge.textContent = t('account.anthropic_checking');
+    if (out) out.classList?.add('hidden');
+    if (codeRow) codeRow.classList?.add('hidden');
+    if (host) host.textContent = state.offline ? t('status.gateway_offline') : t('account.anthropic_status_checking');
+    return;
+  }
+
+  const signedIn = !!acct?.signedIn;
+  if (badge) badge.textContent = signedIn ? t('account.anthropic_signed_in') : t('account.anthropic_not_signed_in');
+  if (out) out.classList?.toggle('hidden', !signedIn);
+  const waiting = st.state === 'waiting' || st.state === 'finishing';
+  if (codeRow) codeRow.classList?.toggle('hidden', !(waiting && st.manual));
+  if (!host) return;
+  if (!signedIn) {
+    host.textContent = waiting ? t('account.anthropic_status_waiting') : t('account.anthropic_status_not_signed_in');
+    return;
+  }
+  const expires = acct?.expiresAt ? new Date(acct.expiresAt).toLocaleString() : '';
+  host.textContent = acct?.expiring
+    ? t('account.anthropic_status_expiring')
+    : t('account.anthropic_status_signed_in', { time: expires });
+}
+
+async function refreshAnthropicStatus() {
+  const badge = $('#anthropic-signin-badge');
+  if (!badge) return;
+  try {
+    const res = await api('/api/anthropic/signin/status', 'GET');
+    state.anthropicStatus = res.status || {};
+    state.anthropicAccount = res.account || null;
+    state.anthropicStatusError = '';
+  } catch (err) {
+    state.anthropicStatusError = err.message || t('common.unknown_error');
+  }
+  renderAnthropicAccount();
 }
 
 async function refreshKiroStatus() {
@@ -5418,7 +5531,7 @@ function init() {
   };
   $('#btn-chatgpt-copy-url').onclick = async () => {
     const url = $('#chatgpt-signin-link')?.href || '';
-    try { await navigator.clipboard.writeText(url); toast(t('account.login_url_copied')); }
+    try { await copyText(url); toast(t('account.login_url_copied')); }
     catch { toast(t('common.clipboard_manual'), 'err'); }
   };
   $('#btn-kiro-signin').onclick = async (e) => {
@@ -5479,7 +5592,7 @@ function init() {
   };
   $('#btn-kiro-copy-url').onclick = async () => {
     const url = $('#kiro-signin-link')?.href || '';
-    try { await navigator.clipboard.writeText(url); toast(t('account.kiro_url_copied')); }
+    try { await copyText(url); toast(t('account.kiro_url_copied')); }
     catch { toast(t('common.clipboard_manual'), 'err'); }
   };
   $('#btn-kiro-cancel').onclick = async () => {
@@ -5508,6 +5621,115 @@ function init() {
       pi = state.config.providers.length - 1;
     }
     await fetchModelsForProvider(pi, e.currentTarget);
+  };
+  const startAnthropicSignIn = async (method, btn) => {
+    if (state.offline) { toast(t('account.anthropic_offline'), 'err'); return; }
+    const urlBox = $('#anthropic-signin-url');
+    const urlLink = $('#anthropic-signin-link');
+    btn.disabled = true;
+    btn.textContent = t('common.starting');
+    try {
+      let st = {};
+      try {
+        st = (await api('/api/anthropic/signin', 'POST', { method })).status || {};
+      } catch (startErr) {
+        if (!(startErr.status === 409 || startErr.data?.conflict)) throw startErr;
+        st = (await api('/api/anthropic/signin/status', 'GET')).status || {};
+      }
+      const showURL = (u) => {
+        if (!u || !/^https?:\/\//i.test(u) || !urlBox || !urlLink) return false;
+        urlLink.href = u;
+        urlBox.classList.remove('hidden');
+        return true;
+      };
+      let opened = false;
+      showURL(st.url);
+      if (st.url && !opened) { opened = true; try { window.open(st.url, '_blank', 'noopener'); } catch {} }
+      state.anthropicStatus = st;
+      renderAnthropicAccount();
+      const deadline = Date.now() + 610000;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 1500));
+        st = (await api('/api/anthropic/signin/status', 'GET')).status || {};
+        state.anthropicStatus = st;
+        renderAnthropicAccount();
+        if (st.url && showURL(st.url) && !opened) {
+          opened = true;
+          try { window.open(st.url, '_blank', 'noopener'); } catch {}
+        }
+        if (st.state === 'done') {
+          toast(t('account.anthropic_signed_in_toast'));
+          await refreshAnthropicStatus();
+          loadAll(true);
+          break;
+        }
+        if (st.state === 'failed' || st.state === 'canceled') throw new Error(st.error || t('account.signin_status_err', { status: st.state }));
+        if (st.state === 'idle') throw new Error(t('account.signin_stopped'));
+        if (Date.now() > deadline) throw new Error(t('account.signin_timeout'));
+      }
+    } catch (err) {
+      toast(t('account.anthropic_signin_failed', { error: err.message }), 'err');
+      await refreshAnthropicStatus();
+    } finally {
+      if (urlBox) urlBox.classList.add('hidden');
+      btn.disabled = false;
+      btn.textContent = method === 'copy_code' ? t('account.anthropic_copy_signin') : t('account.anthropic_signin');
+    }
+  };
+  $('#btn-anthropic-signin')?.addEventListener('click', (e) => startAnthropicSignIn('browser', e.currentTarget));
+  $('#btn-anthropic-copy-signin')?.addEventListener('click', (e) => startAnthropicSignIn('copy_code', e.currentTarget));
+  $('#btn-anthropic-submit-code').onclick = async (e) => {
+    const btn = e.currentTarget;
+    const code = ($('#anthropic-code-input')?.value || '').trim();
+    if (!code) return;
+    btn.disabled = true;
+    try {
+      const res = await api('/api/anthropic/signin/code', 'POST', { code });
+      if (!res.ok) throw new Error(res.error || t('account.anthropic_code_failed', { error: '' }));
+      toast(t('account.anthropic_code_sent'));
+      if ($('#anthropic-code-input')) $('#anthropic-code-input').value = '';
+      await refreshAnthropicStatus();
+      loadAll(true);
+    } catch (err) {
+      toast(t('account.anthropic_code_failed', { error: err.message }), 'err');
+    } finally { btn.disabled = false; }
+  };
+  $('#btn-anthropic-open').onclick = () => {
+    const url = $('#anthropic-signin-link')?.href || '';
+    if (url && url !== '#') window.open(url, '_blank', 'noopener');
+  };
+  $('#btn-anthropic-copy-url').onclick = async () => {
+    const url = $('#anthropic-signin-link')?.href || '';
+    try { await copyText(url); toast(t('account.anthropic_url_copied')); }
+    catch { toast(t('common.clipboard_manual'), 'err'); }
+  };
+  $('#btn-anthropic-cancel').onclick = async () => {
+    try {
+      await api('/api/anthropic/signin/cancel', 'POST', {});
+      toast(t('account.anthropic_cancelled'));
+      await refreshAnthropicStatus();
+    } catch (err) { toast(t('account.cancel_failed', { error: err.message }), 'err'); }
+  };
+  $('#btn-anthropic-signout').onclick = async () => {
+    try {
+      await api('/api/anthropic/signout', 'POST', {});
+      toast(t('account.anthropic_removed'));
+      await refreshAnthropicStatus();
+      loadAll(true);
+    } catch (err) { toast(t('account.signout_failed', { error: err.message }), 'err'); }
+  };
+  $('#btn-anthropic-models').onclick = async (e) => {
+    if (!state.config) { toast(t('account.offline_models'), 'err'); return; }
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api('/api/anthropic/models', 'POST', { add: true });
+      if (!res.ok) throw new Error(res.error || t('account.anthropic_models_failed', { error: '' }));
+      toast(t('account.anthropic_models_added'));
+      await loadAll(true);
+    } catch (err) {
+      toast(t('account.anthropic_models_failed', { error: err.message }), 'err');
+    } finally { btn.disabled = false; }
   };
   const savePoolCfg = async () => {
     try {
@@ -5629,7 +5851,7 @@ function init() {
     }
   };
   $('#btn-copy-snippet').onclick = async () => {
-    try { await navigator.clipboard.writeText($('#agy-snippet').textContent); toast(t('routing.agy_snippet_copied')); }
+    try { await copyText($('#agy-snippet').textContent); toast(t('routing.agy_snippet_copied')); }
     catch { toast(t('common.clipboard_unavailable'), 'err'); }
   };
   $('#rt-subagent-enabled').addEventListener('change', (e) => {

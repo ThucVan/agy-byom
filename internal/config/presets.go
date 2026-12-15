@@ -28,6 +28,7 @@ func ProviderPresets() map[string]PresetDefinition {
 	workers.RequiresAccountID = true
 	return map[string]PresetDefinition{
 		"anthropic":        providerPreset("anthropic", "Anthropic", "anthropic-messages", "apiKey", "https://api.anthropic.com", "claude-sonnet-4-5", true, 200000, 64000, "text", "image"),
+		"anthropic-oauth":  providerPreset("anthropic-oauth", "Anthropic (Claude Pro/Max)", "anthropic-messages", "anthropic-oauth", "https://api.anthropic.com", "claude-sonnet-4-5", true, 200000, 64000, "text", "image"),
 		"openai":           providerPreset("openai", "OpenAI", "openai-compatible", "bearer", "https://api.openai.com/v1", "gpt-4.1", false, 1000000, 32768, "text", "image"),
 		"openai-responses": providerPreset("openai-responses", "OpenAI Responses", "openai-responses", "bearer", "https://api.openai.com/v1", "gpt-5.4", true, 400000, 128000, "text", "image"),
 		"aimlapi":          providerPreset("aimlapi", "AI/ML API", "openai-compatible", "bearer", "https://api.aimlapi.com/v1", "anthropic/claude-sonnet-4.6", true, 200000, 64000, "text", "image"),

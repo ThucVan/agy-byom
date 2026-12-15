@@ -250,7 +250,7 @@ func cmdAddProvider(args []string) error {
 	idFlag := fs.String("id", "", "Provider ID")
 	nameFlag := fs.String("name", "", "Display name")
 	apiFlag := fs.String("api", "", "API dialect: anthropic-messages | openai-compatible | openai-responses | kiro")
-	authFlag := fs.String("auth", "", "Auth type: apiKey | bearer | none | chatgpt-oauth")
+	authFlag := fs.String("auth", "", "Auth type: apiKey | bearer | none | chatgpt-oauth | anthropic-oauth")
 	baseURLFlag := fs.String("base-url", "", "Provider base URL")
 	accountIDFlag := fs.String("account-id", "", "Provider account ID (required for Workers AI)")
 	apiKeyFlag := fs.String("api-key", "", "API key literal (prefer --api-key-env when scripting)")

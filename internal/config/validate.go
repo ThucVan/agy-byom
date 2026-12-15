@@ -18,10 +18,11 @@ var allowedAPITypes = map[string]bool{
 }
 
 var allowedAuthTypes = map[string]bool{
-	"apiKey":        true,
-	"bearer":        true,
-	"none":          true,
-	"chatgpt-oauth": true,
+	"apiKey":          true,
+	"bearer":          true,
+	"none":            true,
+	"chatgpt-oauth":   true,
+	"anthropic-oauth": true, // Claude Pro/Max sign-in, no API key
 }
 
 // ValidateConfig checks all structural and security invariants before persisting.
@@ -98,6 +99,14 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 				p.BaseURL = "https://api.openai.com/v1"
 			}
 		}
+		if p.AuthType == "anthropic-oauth" {
+			// A Claude subscription is spoken to over the Messages API, and the
+			// sign-in is the credential: no apiKey is read for it.
+			p.API = "anthropic-messages"
+			if strings.TrimSpace(p.BaseURL) == "" {
+				p.BaseURL = "https://api.anthropic.com"
+			}
+		}
 		if p.AccountID != "" {
 			p.AccountID = strings.TrimSpace(p.AccountID)
 		}
@@ -117,7 +126,7 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 		if err := ValidateUpstreamURL(urlToValidate, cfg.Server.AllowInsecureLAN); err != nil {
 			return fmt.Errorf("provider %q: %w", p.ID, err)
 		}
-		if p.Enabled && p.AuthType != "none" && p.AuthType != "chatgpt-oauth" && p.APIKey.IsEmpty() {
+		if p.Enabled && p.AuthType != "none" && p.AuthType != "chatgpt-oauth" && p.AuthType != "anthropic-oauth" && p.APIKey.IsEmpty() {
 			return fmt.Errorf("provider %q: apiKey is required when enabled", p.ID)
 		}
 
@@ -351,7 +360,7 @@ func ResolveProviderCredentials(p *ProviderConfig, saved *ProviderConfig, requir
 		p.APIKey = previous.APIKey
 	} else if maskedCredential(key) {
 		return fmt.Errorf("provider %q: replace masked apiKey with a real key", p.ID)
-	} else if saved != nil && !sameOrigin && requireKeyOnChange && key == "" && !previous.APIKey.IsEmpty() && p.AuthType != "none" && p.AuthType != "chatgpt-oauth" {
+	} else if saved != nil && !sameOrigin && requireKeyOnChange && key == "" && !previous.APIKey.IsEmpty() && p.AuthType != "none" && p.AuthType != "chatgpt-oauth" && p.AuthType != "anthropic-oauth" {
 		return fmt.Errorf("provider %q: apiKey is required when changing origin", p.ID)
 	}
 	for name, value := range p.CustomHeaders {

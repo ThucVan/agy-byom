@@ -49,7 +49,7 @@ type ProviderConfig struct {
 	Enabled       bool              `json:"enabled"`
 	API           string            `json:"api"`                 // "anthropic-messages", "openai-compatible", or "openai-responses"
 	BaseURL       string            `json:"baseUrl"`             // e.g., https://api.example.com
-	AuthType      string            `json:"auth"`                // "apiKey", "bearer", "none", or "chatgpt-oauth"
+	AuthType      string            `json:"auth"`                // "apiKey", "bearer", "none", "chatgpt-oauth", or "anthropic-oauth"
 	APIKey        SecretString      `json:"apiKey"`              // Redacted on standard MarshalJSON
 	AccountID     string            `json:"accountId,omitempty"` // Linked OAuth account ID (for chatgpt-oauth)
 	CustomHeaders map[string]string `json:"customHeaders,omitempty"`

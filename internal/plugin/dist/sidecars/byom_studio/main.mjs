@@ -86,6 +86,27 @@ app.api('/api/kiro/signout', (data) => proxyGateway('/api/v1/kiro/signout', {
   method: 'POST',
   body: JSON.stringify(data || {}),
 }), 'POST');
+app.api('/api/anthropic/signin', (data) => proxyGateway('/api/v1/anthropic/signin', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}), 'POST');
+app.api('/api/anthropic/signin/status', () => proxyGateway('/api/v1/anthropic/signin/status'), 'GET');
+app.api('/api/anthropic/signin/code', (data) => proxyGateway('/api/v1/anthropic/signin/code', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}, 55000), 'POST');
+app.api('/api/anthropic/signin/cancel', (data) => proxyGateway('/api/v1/anthropic/signin/cancel', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}), 'POST');
+app.api('/api/anthropic/signout', (data) => proxyGateway('/api/v1/anthropic/signout', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}), 'POST');
+app.api('/api/anthropic/models', (data) => proxyGateway('/api/v1/anthropic/models', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}, 30000), 'POST');
 app.api('/api/chatgpt/accounts', () => proxyGateway('/api/v1/chatgpt/accounts'), 'GET');
 app.api('/api/chatgpt/signin', (data) => proxyGateway('/api/v1/chatgpt/signin', {
   method: 'POST',
